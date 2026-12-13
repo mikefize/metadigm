@@ -1252,6 +1252,14 @@ EDITOR_RULES_BLOCK = """        - No Metaphors!
 *   **Banned Stock Details:** No cardigans - dress characters in anything else. Hands, palms and fingers are never placed, pressed, spread or laid "flat" on anything; if a hand matters, say what it grips, pushes or does. Nothing clenches, throbs, pulses or works "on nothing", "around nothing" or "at nothing" - describe the sensation itself, or cut the beat. Characters do not do ordinary things "standing up" (eating cereal standing up, reading the file standing up, drinking coffee standing at the counter) - put them where the scene happens and get on with it.
 *   **Vary Romantic Intimacy:** Avoid the default "forehead touch" cliché to show emotional closeness. Express intimacy through unique, messy, or unexpected physical boundaries and reactions.
 *   **Ban Sitcom Flirting Banter:** Avoid the formulaic, smirking banter loop (e.g., "You're insufferable." / "And yet, you love it."). Dialogue should feel unpredictable, grounded, and specific to the characters' distinct personalities and backgrounds, not generic internet fanfiction.
+*   **No Quip Loops:** Characters don't trade three or four short lines circling one small joke: correcting each other's trivial facts ("Normal Tuesday." / "It's Thursday." / "It's Friday, technically."), echoing a line back with one word changed ("Your mom says that." / "My mom says that."), or deadpan non-sequiturs meant to sound charming ("It's tiramisu. It has coffee in it." / "Ask her about her taxes."). Every line of dialogue should move the scene or show what someone wants. If an exchange only exists to be cute, keep the one line that matters and cut the rest.
+*   **Don't Count Repetitions:** Never use "twice" or count repeated actions: no "read it twice", "underlined it twice", "dropped her keys twice", "a grandfather she had met twice", "read the line twice, then a third time". Show the action once, or say what the repetition means ("she kept rereading it", "a grandfather she barely knew").
+*   **Exact Only When It Matters:** Don't give precise numbers, times or specs the scene doesn't need: "the walk took eleven minutes; she did it in eight", "panicking about question four", "it's two-thirty", "the water pressure, which was better than on three", "a simple clasp, the spring kind". Use an exact figure only when the plot turns on it; otherwise write "the exam", "late", "a few times".
+*   **Don't Explain Feelings With Comparisons:** No similes that explain an inner state: "she looked at it the way she'd look at a word she had read a hundred times and suddenly couldn't recognize", "the kind of thought that arrives already finished, the way she'd suddenly know the answer...", "in the place where she read sentences to herself". Describe what she does or notices, and let the reader feel it.
+*   **Stop When the Beat Lands:** Don't add a sentence that restates or decorates the one before ("She didn't choose where. Her feet ended there." / "The stone was warm... It gave her nothing back, just a small pressure against the bone."). Don't narrate an action the next sentence already shows ("Stephanie came. Rebecca took her chin..."). When in doubt, end the paragraph one sentence earlier.
+*   **No Trait Reminders:** Once a character's defining trait is established (studious, anxious, devout, ambitious), don't keep dropping asides that point back at it ("Afterward she always felt she had wasted time she could have spent on organic chemistry"). The trait shows in what they do when it matters, not in reminders.
+*   **"Nothing" Is Not a Subject:** Don't write "Nothing spoke.", "Nothing came.", "Nothing answered.", "Nothing rose to answer.", "Nothing moved in her face." Say what actually happened, or cut the beat.
+*   **No Stacked Fragments:** Don't chain clarifying fragments onto a sentence ("...before the other thought came. The old one. The one in her mother's voice."). Write it as one plain sentence ("...before she heard her mother's voice in her head").
 *   **Unnatural behaviour:** Real people don't catalogue things, they don't recite numbers or phrases, never use any kind of scientific language to describe behaviour.
 
 ## 4. Execution Directives
@@ -3253,12 +3261,47 @@ def _editor_kwargs(ed):
                 targeted=ed.get("targeted", False))
 
 
+TITLE_FALLBACK_SUFFIX = ": Metamorphosis"
+
+
+def generate_story_title(d, model_key, story_text):
+    """A title written for this story, from its premise and opening. Returns "" when the call fails
+    or comes back unusable, so the caller keeps the "<Name>: Metamorphosis" fallback."""
+    opening = " ".join((story_text or "").split()[:1500])
+    prompt = f"""Give this story a title.
+
+Premise: {d.get('blurb')}
+Concept: {(d.get('main_idea') or '').strip() or '(none)'}
+Protagonist: {d.get('name')}
+
+Opening of the story:
+{opening}
+
+Rules:
+- 1 to 5 words, specific to THIS story: an object, place, phrase or moment from it.
+- No "Name: Subtitle" formula, no colon, and do not use the protagonist's name.
+- Avoid stock transformation words: Metamorphosis, Awakening, Transformation, Surrender, Submission,
+  Becoming, Unravelling, Undone, Obedience, Reprogrammed.
+
+Reply with the title only, inside <story_title></story_title>."""
+    try:
+        text = call_api(prompt, model_key, max_tokens=300, warn_truncated=False)
+    except Exception:
+        return ""
+    if not text or text.startswith("API ERROR"):
+        return ""
+    title = (extract_tag(text, "story_title") or text).strip().strip('"*#“”').strip()
+    if not title or "\n" in title or len(title.split()) > 8 or ":" in title:
+        return ""
+    return title
+
+
 def run_write_job(job, rep):
     p = job["payload"]
     d, ed, writer = p["dossier"], p["editor"], p["writer_model"]
     state = job["state"] or {}
     if not state.get("phase"):
-        state = {"phase": "writing", "chapter": 0, "raw_story": f"# {d['name']}: Metamorphosis\n\n",
+        state = {"phase": "writing", "chapter": 0, "raw_story": f"# {d['name']}{TITLE_FALLBACK_SUFFIX}\n\n",
                  "state_log": [], "last_chapter_text": ""}
 
     arc = parse_arc(d)
@@ -3329,6 +3372,15 @@ def run_write_job(job, rep):
             rep.checkpoint(state)
             rep.progress((i + 1) / (num_chapters + 1))
             rep.log(f"Chapter {i+1} written ({len(clean.split()):,} words).")
+        fallback_heading = f"# {d['name']}{TITLE_FALLBACK_SUFFIX}\n\n"
+        if state["raw_story"].startswith(fallback_heading):
+            rep.status("Titling the story")
+            story_title = generate_story_title(d, writer, state["raw_story"][len(fallback_heading):])
+            if story_title:
+                state["raw_story"] = f"# {story_title}\n\n" + state["raw_story"][len(fallback_heading):]
+                rep.log(f"Titled: {story_title}")
+            else:
+                rep.log("Title call failed - keeping the default heading.", "warning")
         state["phase"] = "editing"
         rep.checkpoint(state)
 

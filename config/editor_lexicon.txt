@@ -66,3 +66,15 @@ re:\b(?:on|around|at|against|over|into) (?:nothing|empty air|emptiness)\b | NOTH
 re:\b(?:clench|clamp|spasm|flutter|throb|puls|squeez|contract)\w*\s+(?:on|around|at|against)\s+(?:air|empty)\b | NOTHING_OBJECT
 re:\b(?:clench|clamp|spasm|flutter|throb|puls|squeez|contract)\w*\s+emptily\b | NOTHING_OBJECT
 re:\b(?:ate|eat|eats|eating|drank|drink|drinks|drinking|read|reads|reading|did|does|do|doing|done|took|takes|taking|had|has|having|smoked|smoking|signed|wrote|writes|writing|flipped|flipping|answered|worked|working|finished|dressed|changed|pour|poured|pouring|skimmed|skimming|typed|typing|texted|watched|listened|waited|sipped|sipping|scrolled|scrolling|checked|packed|made|making|cooked|cooking|showered|slept|sleeping)\b[^.!?;\n]{0,50}?\bstanding (?:up|at the (?:counter|sink|stove|window|desk)|over the (?:sink|counter))\b | STANDING_UP
+
+# --- From hand edits of Run 116 (2026-12) ---
+# Counted repetitions: "read it twice", "dropped her keys twice", "then a third time".
+twice | COUNTED_REPEAT
+re:\ba (?:third|fourth|fifth) time\b | COUNTED_REPEAT
+# Precision the scene doesn't need: "the walk took eleven minutes", "did it in eight" (clock times and "question four" are left to the prompt rule: too many legitimate uses).
+re:\b(?:took|takes|take|taking|did (?:it|the walk) in|made it in)\s+(?:her |him |them |me |us )?(?:about |exactly |almost |nearly |just over |just under )?(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|\d+)(?:[- ]\w+)? (?:minutes|seconds)\b | FALSE_PRECISION
+# Similes that explain an inner state: "the way she'd look at a word...", "the kind of thought that arrives...".
+re:\bthe way (?:she|he|they|you|I|someone|a person|people)(?:['’]d| would| might) (?!(?:been|had|done|seen|said|told|taught|shown|made|known|left|meant|asked|wanted|liked|always)\b)(?!\w+ed\b)\w+ | EXPLAINED_FEELING
+re:\b(?:was|is) the kind of \w+(?: \w+)? that\b | EXPLAINED_FEELING
+# "Nothing" as the subject: "Nothing spoke.", "Nothing came.", "Nothing answered."
+re:(?<!\w)nothing (?:spoke|came|answered|moved|rose|gave|stirred|responded|replied|surfaced|followed|registered)\b | NOTHING_SUBJECT

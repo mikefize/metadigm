@@ -43,6 +43,9 @@ MODELS = {
     "Gemini 3.1 Pro": {"name": "Gemini 3 Pro", "id": "gemini-3.1-pro-preview", "vendor": "google", "price_in": 2.00, "price_out": 12.00, "max_out": 65536},
     "Gemini 3.1 Flash Lite": {"name": "Gemini 3.1 Flash Lite", "id": "gemini-3.1-flash-lite", "vendor": "google", "price_in": 0.25, "price_out": 1.50, "max_out": 65536},
     "Gemini 3.1 Flash": {"name": "Gemini 3.1 Flash", "id": "gemini-3.1-flash-lite-preview", "vendor": "google", "price_in": 0.25, "price_out": 1.50, "max_out": 65536},
+    # Flat pricing across the full 1M context. While prompts/system_gemini_hydrogen.txt is empty it
+    # falls back to system_google.txt.
+    "Gemini 4 Hydrogen": {"name": "Gemini 4 Hydrogen", "id": "gemini-4-hydrogen", "vendor": "google", "prompt": "gemini_hydrogen", "price_in": 1.50, "price_out": 7.50, "max_out": 65536},
     "Mistral Large": {"id": "mistral-large-latest", "vendor": "mistral", "price_in": 0.50, "price_out": 1.50},
     "Kimi K2.6": {"name": "Kimi K2.6", "id": "kimi-k2.6", "vendor": "kimi", "price_in": 0.95, "price_out": 4.00, "max_out": 200000},
     # OpenRouter: one key, the model is picked by "id". "prompt" names the prompts/system_<prompt>.txt
@@ -214,7 +217,7 @@ def extract_tag(text, tag_name):
 
 def clean_artifacts(text):
     if not text: return ""
-    text = re.sub(r'<(state|title|summary|protagonist_baseline|catalyst|psychological_conflict|blurb)>.*?</\1>', '', text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r'<(state|title|summary|protagonist_baseline|catalyst|psychological_conflict|blurb|mechanism|reveal_plan)>.*?</\1>', '', text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r'\{\s*(State|Title|Summary|Scene)\s*:.*?\}', '', text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r'\[\s*(State|Title|Summary)\s*:.*?\]', '', text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r'\n{3,}', '\n\n', text)
@@ -1181,7 +1184,9 @@ def get_onset_threshold(onset_value, total_chapters):
     if isinstance(onset_value, str):
         match = re.search(r'(\d+)', onset_value)
         if match:
-            return min(1.0, int(match.group(1)) / total_chapters)
+            # Chapters up to and including the threshold are setup, so "Chapter N" puts it at N-1:
+            # chapter N is the first one the change happens in. N/total made chapter N setup too.
+            return min(1.0, max(0, int(match.group(1)) - 1) / total_chapters)
         if "late" in onset_value.lower():
             return 0.60
         if "mid" in onset_value.lower():
@@ -1244,6 +1249,7 @@ EDITOR_RULES_BLOCK = """        - No Metaphors!
 ## 3. Character Behavior, Romance, and Dialogue
 *   **Banned Sensory Clichés:** Magic/electricity must not smell like *ozone*. Romantic partners must not smell exclusively of *jasmine*, *citrus*, *sandalwood*, or *oak*. Use original, context-specific sensory details.
 *   **Ban Repetitive Physical Tells:** Do not have characters trace "lazy circles" on skin, continually flex/tighten their jaws, or have their eyes/pupils "blown wide with realization."
+*   **Banned Stock Details:** No cardigans - dress characters in anything else. Hands, palms and fingers are never placed, pressed, spread or laid "flat" on anything; if a hand matters, say what it grips, pushes or does. Nothing clenches, throbs, pulses or works "on nothing", "around nothing" or "at nothing" - describe the sensation itself, or cut the beat. Characters do not do ordinary things "standing up" (eating cereal standing up, reading the file standing up, drinking coffee standing at the counter) - put them where the scene happens and get on with it.
 *   **Vary Romantic Intimacy:** Avoid the default "forehead touch" cliché to show emotional closeness. Express intimacy through unique, messy, or unexpected physical boundaries and reactions.
 *   **Ban Sitcom Flirting Banter:** Avoid the formulaic, smirking banter loop (e.g., "You're insufferable." / "And yet, you love it."). Dialogue should feel unpredictable, grounded, and specific to the characters' distinct personalities and backgrounds, not generic internet fanfiction.
 *   **Unnatural behaviour:** Real people don't catalogue things, they don't recite numbers or phrases, never use any kind of scientific language to describe behaviour.
@@ -1910,6 +1916,40 @@ def run_targeted_rewrite(block_text, label, info, model_key, style_example="", e
     info.update(status="ok" if changed else "identical", message=info["message"] + message)
     return edited, info
 
+
+# The word scan only ever looked at the draft, so nothing checked what the rewrite itself wrote -
+# and across stored stories flat hands and "standing up" went UP between raw and edited text.
+# After the rewrite the same scan runs on the result, and any hit gets one more targeted rewrite of
+# just its paragraphs. One round only, so a hit the editor cannot shake costs one call, not a loop.
+EDITOR_SWEEP = True
+
+
+def sweep_residual_tells(edited, block_text, info, model_key, label, style_example="", effort=None,
+                         status_cb=None):
+    """Re-scan the edited block and fix what the scan still finds. Returns (text, info)."""
+    residual = scan_tells(edited) if EDITOR_SWEEP and edited else []
+    if not residual:
+        return edited, info
+    if status_cb:
+        status_cb(f"sweeping {len(residual)} leftover scan hit(s)")
+    sub = {"label": label, "status": "ok", "message": "", "issues": residual, "issues_raw": "",
+           "ratio": 0.0, "rejected": ""}
+    swept, sub = run_targeted_rewrite(edited, label, sub, model_key, style_example=style_example,
+                                      effort=effort, status_cb=status_cb)
+    if swept is None:
+        info["sweep"] = {"found": len(residual), "left": len(residual)}
+        info["message"] += (f"Sweep: {len(residual)} scan hit(s) were left after the rewrite and the follow-up "
+                            f"failed, so they stay: {sub['message'].strip()[:200]} ")
+        return edited, info
+    left = len(scan_tells(swept))
+    info["sweep"] = {"found": len(residual), "left": left}
+    info["message"] += f"Sweep: {len(residual)} scan hit(s) were left after the rewrite, {left} remain. "
+    if swept != edited:
+        info["ratio"] = len(swept) / max(len(block_text.strip()), 1)
+        if info.get("status") == "identical":
+            info["status"] = "ok"
+    return swept, info
+
 def call_api(prompt, model_key, style_guide="", style_example="", is_editor=False, max_tokens=8192,
              editor_system=None, warn_truncated=True, effort=None, cache_system=True,
              house_standards=True):
@@ -2141,6 +2181,11 @@ def output_budget(model_key, expected_chars, floor=16000):
 
 SAFETY_RETRIES = 2   # extra attempts after a provider safety block, before giving up on the call
 
+# A chapter shorter than this share of its expected length (target words / chapters) was
+# blocked, refused or cut off rather than written - it is regenerated.
+MIN_CHAPTER_RATIO = 0.30
+SHORT_CHAPTER_RETRIES = 2   # extra attempts for a chapter under MIN_CHAPTER_RATIO
+
 
 def call_api_complete(prompt, model_key, max_tokens, retries=1, status_cb=None, **kwargs):
     """call_api, retried with a doubled ceiling when the response is cut off by max_tokens,
@@ -2255,7 +2300,11 @@ def run_editor_block(block_text, label, cfg, model_key, style_example="", two_pa
         info["message"] += f"Word scan flagged {len(scanned)} sentence(s). "
 
     if targeted:
-        return run_targeted_rewrite(block_text, label, info, model_key, style_example=style_example,
+        edited, info = run_targeted_rewrite(block_text, label, info, model_key, style_example=style_example,
+                                            effort=rewrite_effort, status_cb=status_cb)
+        if edited is None:
+            return None, info
+        return sweep_residual_tells(edited, block_text, info, model_key, label, style_example=style_example,
                                     effort=rewrite_effort, status_cb=status_cb)
 
     if status_cb:
@@ -2310,7 +2359,8 @@ def run_editor_block(block_text, label, cfg, model_key, style_example="", two_pa
         # The other failure direction: the editor started writing rather than editing.
         info["message"] += (f"Expanded to {ratio:.0%} of the input length - check the Changes tab "
                             "for material the editor invented. ")
-    return edited, info
+    return sweep_residual_tells(edited, block_text, info, model_key, label, style_example=style_example,
+                                effort=rewrite_effort, status_cb=status_cb)
 
 
 def _editor_checkpoint(stored, raw_story, model_key, mode):
@@ -2629,6 +2679,22 @@ def generate_dossier(seed, attempt, config):
       brands, hobbies lists, rituals, catchphrases or habitual gestures.
     - No backstory wounds, past relationships or childhood explanations unless the inputs ask for them.
     - No sensory description, no metaphors, no lines written to sound charming or poignant.
+
+    MECHANISM RULES:
+    The reader of the finished story never sees this dossier. Whatever the story needs them to understand
+    about the transformation has to reach them through the story itself, so write it down here first.
+    - <mechanism>: 3 to 5 plain factual sentences. What the mechanism physically is, how it works on a
+      person, who controls it and why, what sets off or advances each stage of the change, and what it
+      cannot do. If the Story Concept Hook states rules for the mechanism, carry every one of them over
+      exactly - do not simplify, rename or drop them. No mystery for its own sake: if a fact is part of
+      the premise, state it.
+    - <reveal_plan>: how the READER learns each fact in <mechanism>, and roughly when (early, middle,
+      late, or "before the change starts"). For each fact, name the channel: the antagonist or an expert
+      explaining it in their own words, a document or recording, a demonstration on someone else, another
+      victim, or the protagonist working it out. If the protagonist does not understand or denies what is
+      happening, the reader must still learn it through one of the other channels - denial is something
+      the reader watches, not something they share. By the time the change is well under way, the reader
+      must know what is changing the protagonist, roughly how, and who is behind it.
     """
 
     name_pool = session_name_pool()
@@ -2662,6 +2728,8 @@ def generate_dossier(seed, attempt, config):
         "<catalyst>The situation or event that triggers the transformation process.</catalyst>\n"
         "<psychological_conflict>The subtle internal friction as the changes interact with their personal boundaries.</psychological_conflict>\n"
         "<blurb>A 3-sentence narrative hook outlining the story premise.</blurb>\n"
+        "<mechanism>3-5 plain facts on how the transformation works. Follow the MECHANISM RULES.</mechanism>\n"
+        "<reveal_plan>How and when the reader learns each mechanism fact. Follow the MECHANISM RULES.</reveal_plan>\n"
         f"<antagonist>{antag_instr}</antagonist>\n"
     )
     
@@ -2708,6 +2776,9 @@ def generate_dossier(seed, attempt, config):
         "catalyst": dossier_fields["catalyst"],
         "psychological_conflict": dossier_fields["psychological_conflict"],
         "blurb": dossier_fields["blurb"],
+        # Planning notes, not prose - kept out of the dossier polish so the editor cannot soften them.
+        "mechanism": extract_tag(res, "mechanism"),
+        "reveal_plan": extract_tag(res, "reveal_plan"),
         "structure_template": structure_template,
         "raw_response": res,
         "style_guide": style_guide,
@@ -2724,7 +2795,8 @@ def generate_dossier(seed, attempt, config):
 def _dossier_text(d):
     """The dossier prose a side character may already have been named in."""
     return " ".join(str(d.get(k) or '') for k in ('antagonist', 'blurb', 'catalyst', 'protagonist_baseline',
-                                                  'psychological_conflict', 'main_idea'))
+                                                  'psychological_conflict', 'main_idea', 'mechanism',
+                                                  'reveal_plan'))
 
 
 def generate_arc_proposal(d, model_key):
@@ -2753,6 +2825,8 @@ STORY:
 - Protagonist: {d.get('protagonist_baseline')}
 - Catalyst: {d.get('catalyst')}
 - Internal Friction: {d.get('psychological_conflict')}
+- How the transformation works: {d.get('mechanism') or d.get('mc_method')}
+- How the reader learns it: {d.get('reveal_plan') or "(no plan given - work it out from the mechanism and premise)"}
 - Genre: {d.get('genre')} | Motifs: {d.get('fetish_str')}
 - Chapters: {num_ch} (~{words_per} words each)
 - Pacing: {d.get('pacing')} | Transformation Onset: {d.get('transform_onset')}
@@ -2764,8 +2838,12 @@ STRUCTURE - {template}:
 
 RULES:
 1. One sentence per chapter. Two at most. Say only what happens.
-2. No scene notes, no beat labels, no sub-bullets, no commentary on theme, mood, or what anyone feels or realises.
+2. No scene notes, no beat labels, no sub-bullets, no commentary on theme or mood.
 3. If the transformation onset is late, the chapters before it contain no transformation at all.
+4. The reader never sees the premise. Put each reveal from "How the reader learns it" into the chapter
+   where it happens, written as an event: who tells, shows or finds what ("Merikova tells the hooded
+   Clarice that the Lust dial will make every insult arouse her"). A character working out what is
+   being done to them is an event too and belongs in the outline.
 
 OUTPUT EXACTLY THIS SHAPE AND NOTHING ELSE:
 CHAPTER 1: [short plain title]
@@ -2812,16 +2890,30 @@ def build_chapter_prompt(d, chapter_index, total_chapters, arc_phase, arc_instr,
     prots = d.get('protagonists', [])
     prot_details = "\n".join([f"- {p.get('name', 'Unnamed')} (Gender: {p.get('gender', 'Female')}) | Info: {p.get('info', 'None')}" for p in prots]) if prots else f"- {d.get('name', 'Protagonist')}"
 
+    # The rules of the transformation. Without them the writer only had a label like "High-Tech
+    # Brainwashing" and could not explain what it was never told. Dossiers from before the mechanism
+    # field fall back to the concept hook, which is where those rules were written.
+    if d.get('mechanism'):
+        mechanism_block = f"**HOW THE TRANSFORMATION WORKS:** {d['mechanism']}\n"
+        if d.get('reveal_plan'):
+            mechanism_block += f"**HOW THE READER LEARNS IT:** {d['reveal_plan']}\n"
+    elif (d.get('main_idea') or '').strip():
+        mechanism_block = (f"**STORY CONCEPT (background - its later events belong to later chapters, do not "
+                           f"jump ahead to them):** {d['main_idea'].strip()}\n")
+    else:
+        mechanism_block = ""
+
     global_bible = f"""
 # GLOBAL STORY BIBLE
 **PREMISE:** {d.get('blurb')}
 **CHARACTER BASELINE (background for consistency - do not showcase it; bring a detail in only when the scene needs it, never as a recurring motif):** {d.get('protagonist_baseline')}
 **INTERNAL FRICTION:** {d.get('psychological_conflict')}
+**CATALYST:** {d.get('catalyst')}
 **GENRE:** {d.get('genre')} | **POV:** {d.get('pov')}
 **CHARACTERS:** {prot_details} | **ANTAGONIST:** {d.get('antagonist')}
 **MECHANISM:** {d.get('mc_method')} | **TARGETS:** {d.get('body_parts')}
 **MOTIFS:** {d.get('fetish_str')}
-
+{mechanism_block}
 # OVERALL CHAPTER OUTLINE
 {full_outline}
 """
@@ -2841,13 +2933,19 @@ def build_chapter_prompt(d, chapter_index, total_chapters, arc_phase, arc_instr,
     is_epilogue = bool(d.get('add_epilogue', False) and chapter_index == total_chapters - 1)
 
     onset_threshold = get_onset_threshold(onset, total_chapters)
+    in_setup = progress_ratio <= onset_threshold and not is_epilogue
+    onset_now = not in_setup and not is_epilogue and (chapter_index / total_chapters) <= onset_threshold
 
     pacing_rules = "## PACING & CONSTRAINTS\n"
     if is_epilogue:
         pacing_rules += "🌙 EPILOGUE PHASE: This is the closing aftermath chapter. Focus on emotional resolution, lingering change, and quiet closure rather than introducing a new major transformation.\n"
-    elif progress_ratio <= onset_threshold:
-        pacing_rules += "🛑 SETUP PHASE: Focus on baseline daily life, normal interactions, and setting the scene. NO physical or mental transformation yet.\n"
-    elif progress_ratio >= 0.85:
+    elif in_setup:
+        # The beats win over the phase: a flash-forward opening was told "no transformation" while
+        # its outline showed the protagonist already changed.
+        pacing_rules += "🛑 SETUP PHASE: Focus on baseline daily life, normal interactions, and setting the scene. NO physical or mental transformation yet - unless the chapter beats below explicitly show it (a flash-forward, say).\n"
+    elif progress_ratio >= 0.85 and not onset_now:
+        # A late onset can land the first transformation chapter past 0.85; it still has to start
+        # the change, not jump to full surrender.
         pacing_rules += "🔥 METAMORPHOSIS PHASE: Transformation reaches its peak. Full acceptance/surrender.\n"
     else:
         if pacing == "Agonizing Slow Burn":
@@ -2864,6 +2962,30 @@ def build_chapter_prompt(d, chapter_index, total_chapters, arc_phase, arc_instr,
         pacing_rules += f"🎬 DIRECTOR NOTE: {d['custom_note']}\n"
 
     target_words = d.get('target_words', 10000) // max(total_chapters, 1)
+
+    # The reader never sees the dossier, and a protagonist who denies or cannot see what is happening
+    # used to take the explanation down with her. The style rules (no foreshadowing, no scientific
+    # language, trust the reader) read as "never explain" unless they are fenced off here.
+    reader_rules = """## WHAT THE READER KNOWS
+The reader has not seen the story bible above. They know only what earlier chapters put on the page.
+- Follow HOW THE READER LEARNS IT: if a reveal is planned for this point in the story, it happens in
+  this chapter, as a scene - someone says it, shows it, or it is found or worked out on the page.
+- When the POV character does not understand, or explains things away, the reader still has to be able
+  to follow. Get it across through another character, a document, a demonstration, or what the POV
+  character sees and hears without understanding - but make it concrete enough that the reader does.
+- The house rules against foreshadowing, scientific language, explaining and subtext-spelling apply to
+  emotions, behaviour and narrator commentary. They do NOT apply to how the transformation works: an
+  expert or the person behind it may explain their method in their own voice and their own terms, and
+  the narration may say plainly what the device, substance, curse or procedure does to a body or mind.
+  Say it once, clearly, in the scene where it comes up - no lectures, no recaps of it later.
+"""
+    if onset_now:
+        reader_rules += ("- This is the chapter where the transformation starts. By its end the reader must be "
+                         "able to say what is changing the protagonist, roughly how it works, and who is "
+                         "behind it - even if the protagonist cannot.\n")
+    elif not in_setup:
+        reader_rules += ("- The transformation is under way. If the reader could not yet say what is changing "
+                         "the protagonist, roughly how, and who is behind it, close that gap in this chapter.\n")
 
     task_block = f"""
 # STATE LOG (the protagonist's condition as it stood at the end of each chapter written so far)
@@ -2886,7 +3008,7 @@ OUTPUT AT THE VERY END ON NEW LINES:
 <state>Physical & mental state as it stands at the end of this chapter</state>
 <title>Chapter Title</title>
 """
-    return global_bible + "\n" + pacing_rules + "\n" + task_block
+    return global_bible + "\n" + pacing_rules + "\n" + reader_rules + "\n" + task_block
 
 # --- SETUP OPTIONS ---
 # The exact option values the setup screen's widgets accept. A stored value outside these lists - from
@@ -3158,23 +3280,44 @@ def run_write_job(job, rep):
             )
             # Size the ceiling from the chapter this call is supposed to produce (~6 chars a word)
             # rather than a flat constant, so a long chapter is not cut off mid-sentence.
-            target_chars = (d.get('target_words', 10000) // max(num_chapters, 1)) * 6
-            text, truncated, used_budget = call_api_complete(
-                prompt, writer, output_budget(writer, target_chars),
-                status_cb=lambda msg, _i=i: rep.status(f"Writing chapter {_i+1}/{num_chapters}: {msg}"),
-                style_guide=d['style_guide'], style_example=d.get('style_example', ''),
-                effort=p.get('writer_effort'),
-            )
-            if "API ERROR" in text:
-                done_note = f"Chapters 1-{i} are saved. " if i else ""
-                raise JobFailed(f"Chapter {i+1} failed: {text[:1500]}\n\n{done_note}"
-                                f"Resume continues from chapter {i+1}.")
+            expected_words = d.get('target_words', 10000) // max(num_chapters, 1)
+            target_chars = expected_words * 6
+            min_words = int(expected_words * MIN_CHAPTER_RATIO)
+            best = None   # (words, text, clean, truncated, used_budget) of the longest usable attempt
+            for attempt in range(SHORT_CHAPTER_RETRIES + 1):
+                if attempt:
+                    rep.status(f"Writing chapter {i+1}/{num_chapters}: too short, rewriting "
+                               f"({attempt}/{SHORT_CHAPTER_RETRIES})")
+                text, truncated, used_budget = call_api_complete(
+                    prompt, writer, output_budget(writer, target_chars),
+                    status_cb=lambda msg, _i=i: rep.status(f"Writing chapter {_i+1}/{num_chapters}: {msg}"),
+                    style_guide=d['style_guide'], style_example=d.get('style_example', ''),
+                    effort=p.get('writer_effort'),
+                )
+                if "API ERROR" in text:
+                    if best:   # an earlier attempt came back short but usable - keep that instead
+                        rep.log(f"Chapter {i+1} rewrite attempt failed: {text[:300]}", "warning")
+                        break
+                    done_note = f"Chapters 1-{i} are saved. " if i else ""
+                    raise JobFailed(f"Chapter {i+1} failed: {text[:1500]}\n\n{done_note}"
+                                    f"Resume continues from chapter {i+1}.")
+                clean = clean_artifacts(text)
+                words = len(clean.split())
+                if best is None or words > best[0]:
+                    best = (words, text, clean, truncated, used_budget)
+                if words >= min_words:
+                    break
+                rep.log(f"Chapter {i+1} came back with {words:,} words, under {MIN_CHAPTER_RATIO:.0%} "
+                        f"of the expected ~{expected_words:,} - likely blocked or cut off.", "warning")
+            words, text, clean, truncated, used_budget = best
+            if words < min_words:
+                rep.log(f"Chapter {i+1} is still only {words:,} words after {SHORT_CHAPTER_RETRIES} "
+                        "rewrite(s). Keeping the longest attempt - check it before publishing.", "warning")
             if truncated:
                 rep.log(f"Chapter {i+1} was cut off at the {used_budget:,}-token ceiling even after a retry. "
                         "It is kept as written, but the ending is incomplete.", "warning")
 
             title = extract_tag(text, "title") or phase
-            clean = clean_artifacts(text)
             state["state_log"] = state["state_log"] + [{
                 "chapter": i + 1,
                 "title": clean_chapter_label(title, i + 1),
@@ -4260,7 +4403,8 @@ def save_generated_concept(result, premise_text, rating):
 st.sidebar.header("Settings")
 
 DEFAULT_WRITER_MODEL = "Claude 5.5 Opus"
-DEFAULT_EDITOR_MODEL = "DeepSeek V4.1 Flash (direct)"
+DEFAULT_EDITOR_MODEL = "Claude 5.5 Haiku"
+DEFAULT_WRITER_EFFORT = "low"
 _model_names = list(MODELS.keys())
 st.session_state.writer_model = st.sidebar.selectbox(
     "Writer Model", _model_names,
@@ -4268,7 +4412,7 @@ st.session_state.writer_model = st.sidebar.selectbox(
 # Set explicitly: left unset, Claude 5.5 Opus defaults to medium while Claude 5 Sonnet defaults to high.
 st.session_state.writer_effort = effort_selectbox(
     st.sidebar, "Writer effort", st.session_state.writer_model,
-    MODELS[st.session_state.writer_model].get('default_effort', 'low'),
+    DEFAULT_WRITER_EFFORT,
     help="Reasoning effort for the dossier, arc outline and chapters. Shows the levels the writer "
          "model supports; greyed out for models without effort control. Deeper thinking costs "
          "more output tokens per chapter.",
@@ -4282,7 +4426,7 @@ editor_mode = "Per Chapter"
 editor_intensity = "Ruthless"
 editor_two_pass = True
 editor_targeted = True
-diagnose_effort = "max"
+diagnose_effort = "high"
 rewrite_effort = "high"
 editor_min_ratio = 0.6
 editor_keep_raw_short = True
@@ -4331,9 +4475,9 @@ if do_editor:
         st.markdown("**Reasoning effort**")
         if editor_two_pass:
             diagnose_effort = effort_selectbox(
-                st, "Diagnostic pass", st.session_state.editor_model, "max",
-                help="The diagnostic pass only has to list problems it can already see. Low effort "
-                     "keeps thinking on but shallow, which is the cheap half of the two-pass run.",
+                st, "Diagnostic pass", st.session_state.editor_model, "high",
+                help="Decides what gets fixed: anything it misses is never touched in targeted mode. "
+                     "Lower effort is cheaper but finds less.",
             )
         rewrite_effort = effort_selectbox(
             st, "Rewrite pass", st.session_state.editor_model, "high",
@@ -4355,15 +4499,18 @@ st.session_state.editor_keep_raw_short = editor_keep_raw_short
 st.session_state.show_prompt_debug = st.sidebar.checkbox("Show Prompt Debug", value=st.session_state.get("show_prompt_debug", False))
 
 style_files = [f for f in os.listdir(CONFIG_DIR) if f.startswith('style_') and f.endswith('.txt')] if os.path.exists(CONFIG_DIR) else []
-DEFAULT_STYLE_FILE = "style_pulp.txt"
+DEFAULT_STYLE_FILE = "style_gritty.txt"
+DEFAULT_STYLE_EXAMPLE = "Lifestyle Wedding Ch. 02.txt"
 style_options = style_files if style_files else ["style_gritty.txt"]
 style_choice = st.sidebar.selectbox(
     "Style Profile", style_options,
     index=style_options.index(DEFAULT_STYLE_FILE) if DEFAULT_STYLE_FILE in style_options else 0)
 
 example_files = [f for f in os.listdir(EXAMPLES_DIR) if f.endswith('.txt') and f.upper() != 'README.TXT'] if os.path.exists(EXAMPLES_DIR) else []
+example_options = ["None"] + example_files
 example_choice = st.sidebar.selectbox(
-    "Style Example (Prose Reference)", ["None"] + example_files,
+    "Style Example (Prose Reference)", example_options,
+    index=example_options.index(DEFAULT_STYLE_EXAMPLE) if DEFAULT_STYLE_EXAMPLE in example_options else 0,
     help="Optional: a sample story used ONLY as a voice/prose reference. Its plot and content are never used."
 )
 
@@ -4464,14 +4611,14 @@ if st.session_state.step == "setup":
         st.subheader("2. Length & Pacing")
         num_chapters = int(st.number_input("Number of Chapters", 3, 15, value=int(snapshot.get('num_chapters', 7))))
         manual_config['num_chapters'] = num_chapters
-        manual_config['target_words'] = st.number_input("Target Total Word Count", 3000, 30000, value=int(snapshot.get('target_words', 10000)), step=500)
+        manual_config['target_words'] = st.number_input("Target Total Word Count", 3000, 30000, value=int(snapshot.get('target_words', 12000)), step=500)
         manual_config['add_epilogue'] = st.checkbox("Add Post-Transformation Epilogue", value=bool(snapshot.get('add_epilogue', False)))
 
         st.markdown("---")
         pacing_options = SETUP_PACING
         pacing_value = snapshot.get('pacing', 'Steady Build')
         transform_options = [f"Chapter {i}" for i in range(1, num_chapters + 1)]
-        transform_value = resolve_transform_onset_value(num_chapters, snapshot.get('transform_onset', 'Mid-Story'))
+        transform_value = resolve_transform_onset_value(num_chapters, snapshot.get('transform_onset', 'Chapter 2'))
         manual_config['pacing'] = st.select_slider("Overall Story Pacing", options=pacing_options, value=pacing_value if pacing_value in pacing_options else 'Steady Build')
         manual_config['transform_onset'] = st.selectbox(
             "Transformation Onset",
@@ -4480,7 +4627,7 @@ if st.session_state.step == "setup":
         )
 
         structure_options = ["Random"] + list(STRUCTURE_TEMPLATES.keys())
-        saved_structure = snapshot.get('structure_template', 'Random')
+        saved_structure = snapshot.get('structure_template', 'Linear Escalation')
         manual_config['structure_template'] = st.selectbox(
             "Story Structure",
             structure_options,
@@ -4658,6 +4805,20 @@ elif st.session_state.step == "casting":
         value=d.get('blurb', ''),
         height=140,
         placeholder="Edit the generated premise hook here."
+    )
+    d['mechanism'] = st.text_area(
+        "How the Transformation Works (generated by AI)",
+        value=d.get('mechanism', ''),
+        height=120,
+        placeholder="What the mechanism is, how it works, who controls it, what drives each stage.",
+        help="Never shown to the reader directly - the writer uses it to explain the change on the page."
+    )
+    d['reveal_plan'] = st.text_area(
+        "How the Reader Learns It (generated by AI)",
+        value=d.get('reveal_plan', ''),
+        height=120,
+        placeholder="For each mechanism fact: who tells, shows or finds it, and roughly when.",
+        help="The outline turns these into chapter events. Edit it before the arc is built, or rebuild the arc."
     )
     st.session_state.dossier = d
 

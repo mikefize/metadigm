@@ -58,3 +58,11 @@ re:\b(humming|flickering|buzzing) (lights?|bulbs?|tubes?)\b | LEXICON
 re:\blights? (hummed|flickered|buzzed)\b | LEXICON
 gasp* | LEXICON
 re:\bthe way (she|he|it|they|I) always (does|did|do)\b | LEXICON
+
+# --- Stock details (cardigans, flat hands, "on nothing", doing things standing up) ---
+cardigan* | STOCK_DETAIL
+re:\b(?:hands?|palms?|fingers|fingertips)\b(?:\s+[\w'’-]+){0,4}?\s+flat\b | STOCK_BODY_BEAT
+re:\b(?:on|around|at|against|over|into) (?:nothing|empty air|emptiness)\b | NOTHING_OBJECT
+re:\b(?:clench|clamp|spasm|flutter|throb|puls|squeez|contract)\w*\s+(?:on|around|at|against)\s+(?:air|empty)\b | NOTHING_OBJECT
+re:\b(?:clench|clamp|spasm|flutter|throb|puls|squeez|contract)\w*\s+emptily\b | NOTHING_OBJECT
+re:\b(?:ate|eat|eats|eating|drank|drink|drinks|drinking|read|reads|reading|did|does|do|doing|done|took|takes|taking|had|has|having|smoked|smoking|signed|wrote|writes|writing|flipped|flipping|answered|worked|working|finished|dressed|changed|pour|poured|pouring|skimmed|skimming|typed|typing|texted|watched|listened|waited|sipped|sipping|scrolled|scrolling|checked|packed|made|making|cooked|cooking|showered|slept|sleeping)\b[^.!?;\n]{0,50}?\bstanding (?:up|at the (?:counter|sink|stove|window|desk)|over the (?:sink|counter))\b | STANDING_UP
